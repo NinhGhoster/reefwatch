@@ -5,6 +5,10 @@ on:
     - cron: '30 6 * * *'
   push:
     branches: [main]
+    paths:
+      - 'scripts/nisar*'
+      - 'data/nisar*'
+      - '.github/workflows/nisar-daily.yml'
   workflow_dispatch:
     inputs:
       feature:
@@ -22,6 +26,10 @@ on:
         default: 'both'
         type: choice
         options: ['gslc', 'gcov', 'both']
+
+concurrency:
+  group: spartan-nisar-pipeline
+  cancel-in-progress: false
 
 jobs:
   nisar-fetch-process:
@@ -86,10 +94,12 @@ jobs:
 
       - name: Upload derived artifacts
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: derived-snapshot
           path: /data/gpfs/projects/punim1990/haninhn/ReefWatch/derived/
           retention-days: 30
+          if-no-files-found: warn
 
       - name: Upload imagery artifacts (sample)
         uses: actions/upload-artifact@v4
@@ -100,6 +110,7 @@ jobs:
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/*_latest.h5
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/*_latest.png
           retention-days: 7
+          if-no-files-found: warn
 
       - name: Summary
         if: always()

@@ -28,6 +28,10 @@ on:
         default: '14'
         type: string
 
+concurrency:
+  group: spartan-nisar-pipeline
+  cancel-in-progress: false
+
 env:
   # Repository paths
   REPO_DIR: /data/gpfs/projects/punim1990/haninhn/ReefWatch
@@ -70,31 +74,38 @@ jobs:
           echo "machine urs.earthdata.nasa.gov login ${{ secrets.EARTHDATA_USERNAME }} password ${{ secrets.EARTHDATA_PASSWORD }}" > ~/.netrc
           chmod 600 ~/.netrc
 
+      - name: Cleanup old data
+        run: |
+          python3 scripts/cleanup_storage.py
+
       - name: Fetch NISAR GCOV
-        if: ${{ inputs.products != 'gslc' }}
+        if: ${{ github.event.inputs.products != 'gslc' }}
         run: |
           python3 scripts/nisar_fetch.py \
             --all \
-            --days ${{ github.event.inputs.days }} \
+            --days ${{ github.event.inputs.days || 14 }} \
             --product gcov \
             --resume
 
       - name: Fetch NISAR GSLC
-        if: ${{ inputs.products != 'gcov' }}
+        if: ${{ github.event.inputs.products != 'gcov' }}
         run: |
           python3 scripts/nisar_fetch.py \
             --all \
-            --days ${{ github.event.inputs.days }} \
+            --days ${{ github.event.inputs.days || 14 }} \
             --product gslc \
             --resume
 
-      - name: Upload imagery artifacts
+      - name: Upload imagery artifacts (sample)
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: nisar-imagery-${{ github.run_id }}
-          path: /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/
-          retention-days: 30
+          path: |
+            /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/*_latest.h5
+            /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/*_latest.png
+            /data/gpfs/projects/punim1990/haninhn/ReefWatch/nisar_fetch_log.jsonl
+          retention-days: 14
 
   # ============================================================
   # JOB 2: Process NISAR Changes (GCOV)
@@ -126,6 +137,10 @@ jobs:
           git fetch origin main
           git reset --hard origin/main
 
+      - name: Cleanup old data
+        run: |
+          python3 scripts/cleanup_storage.py
+
       - name: Process NISAR GCOV (HH + HV)
         run: |
           python3 scripts/nisar_processor.py \
@@ -136,12 +151,14 @@ jobs:
 
       - name: Upload change logs
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: nisar-gcov-changes-${{ github.run_id }}
           path: |
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/nisar_changes.jsonl
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/derived/
           retention-days: 30
+          if-no-files-found: warn
 
   # ============================================================
   # JOB 3: Process NISAR GSLC Coherence (Chunked)
@@ -173,11 +190,15 @@ jobs:
           git fetch origin main
           git reset --hard origin/main
 
+      - name: Cleanup old data
+        run: |
+          python3 scripts/cleanup_storage.py
+
       - name: Install dask for chunked processing
         run: |
           source /apps/easybuild-2022/easybuild/software/Core/Mambaforge/23.1.0-4/etc/profile.d/conda.sh
           conda activate /data/gpfs/projects/punim1990/haninhn/nisar_envs/reefwatch
-          pip install dask
+          python3 -c "import dask" 2>/dev/null || pip install --no-cache-dir dask
 
       - name: Process GSLC Coherence (chunked)
         run: |
@@ -192,12 +213,14 @@ jobs:
 
       - name: Upload coherence results
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: nisar-gslc-coherence-${{ github.run_id }}
           path: |
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/nisar_changes.jsonl
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/derived/
           retention-days: 30
+          if-no-files-found: warn
 
   # ============================================================
   # JOB 4: Fetch Sentinel-2 Imagery
@@ -258,12 +281,13 @@ jobs:
 
       - name: Download artifacts
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: artifacts
 
       - name: Restore derived directory
         run: |
-          mkdir -p derived
+          mkdir -p derived imagery_history
           cp -r artifacts/derived/* derived/ 2>/dev/null || true
           cp artifacts/nisar-gcov-changes-*/nisar_changes.jsonl . 2>/dev/null || true
           cp -r artifacts/nisar-imagery-*/imagery_history/* imagery_history/ 2>/dev/null || true
@@ -275,12 +299,14 @@ jobs:
 
       - name: Upload S2 correlation report
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: s2-correlation-${{ github.run_id }}
           path: |
             s2_correlation.jsonl
             derived/s2_correlation_report.json
           retention-days: 30
+          if-no-files-found: warn
 
   # ============================================================
   # JOB 6: OSINT Cross-Reference
@@ -305,6 +331,7 @@ jobs:
 
       - name: Download artifacts
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: artifacts
 
@@ -320,12 +347,14 @@ jobs:
 
       - name: Upload OSINT report
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: osint-crossref-${{ github.run_id }}
           path: |
             osint_crossref.jsonl
             derived/osint_crossref_report.json
           retention-days: 30
+          if-no-files-found: warn
 
   # ============================================================
   # JOB 7: Export MVP Snapshot
@@ -334,6 +363,7 @@ jobs:
     name: Export MVP Snapshot
     runs-on: ubuntu-latest
     needs: [correlate-s2, osint-crossref]
+    if: always() && !cancelled()
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -350,12 +380,13 @@ jobs:
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: artifacts
 
       - name: Restore all data
         run: |
-          mkdir -p derived
+          mkdir -p derived imagery_history
           cp -r artifacts/derived/* derived/ 2>/dev/null || true
           cp artifacts/nisar-gcov-changes-*/nisar_changes.jsonl . 2>/dev/null || true
           cp artifacts/s2-correlation-*/s2_correlation.jsonl . 2>/dev/null || true
@@ -377,6 +408,7 @@ jobs:
           name: mvp-snapshot-${{ github.run_id }}
           path: derived/
           retention-days: 90
+          if-no-files-found: warn
 
   # ============================================================
   # JOB 8: Summary & Notification
@@ -385,10 +417,11 @@ jobs:
     name: Notify Completion
     runs-on: ubuntu-latest
     needs: [export-mvp]
-    if: always()
+    if: always() && !cancelled()
     steps:
       - name: Download MVP snapshot
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           name: mvp-snapshot-${{ github.run_id }}
           path: derived
@@ -396,25 +429,30 @@ jobs:
       - name: Generate Summary
         id: summary
         run: |
-          python3 -c "
-          import json
-          with open('derived/overview.json') as f:
-              o = json.load(f)
-          with open('derived/source_health.json') as f:
-              h = json.load(f)
-          print(f'## NISAR 12-Day Cycle Complete')
-          print(f'**Date**: ${{ github.event.workflow_run.created_at || github.event.head_commit.timestamp }}')
-          print(f'**Run**: ${{ github.run_id }}')
-          print(f'**Features**: {o[\"counts\"][\"features\"]}')
-          print(f'**Scenes**: {o[\"counts\"][\"scenes\"]} ({o[\"counts\"][\"recentScenes72h\"]} recent)')
-          print(f'**Changes**: {o[\"counts\"][\"changes\"]} ({o[\"counts\"][\"pendingChanges\"]} pending)')
-          print(f'**Sentinel-2**: {h[\"sources\"][\"sentinel2\"][\"sceneCount\"]} scenes ({h[\"sources\"][\"sentinel2\"][\"recentSceneCount72h\"]} recent)')
-          print(f'**NISAR GCOV**: {h[\"sources\"][\"nisar_gcov\"][\"sceneCount\"]} scenes ({h[\"sources\"][\"nisar_gcov\"][\"changeCount\"]} changes)')
-          print(f'**NISAR GSLC**: {h[\"sources\"][\"nisar_gslc\"][\"sceneCount\"]} scenes')
-          " >> $GITHUB_STEP_SUMMARY
+          echo "## NISAR 12-Day Cycle Complete" >> $GITHUB_STEP_SUMMARY
+          echo "**Run**: ${{ github.run_id }}" >> $GITHUB_STEP_SUMMARY
+          if [ -f derived/overview.json ] && [ -f derived/source_health.json ]; then
+            python3 -c "
+            import json
+            with open('derived/overview.json') as f:
+                o = json.load(f)
+            with open('derived/source_health.json') as f:
+                h = json.load(f)
+            print(f'**Features**: {o.get(\"counts\", {}).get(\"features\", 0)}')
+            print(f'**Scenes**: {o.get(\"counts\", {}).get(\"scenes\", 0)} ({o.get(\"counts\", {}).get(\"recentScenes72h\", 0)} recent)')
+            print(f'**Changes**: {o.get(\"counts\", {}).get(\"changes\", 0)} ({o.get(\"counts\", {}).get(\"pendingChanges\", 0)} pending)')
+            if 'sentinel2' in h.get('sources', {}):
+                print(f'**Sentinel-2**: {h[\"sources\"][\"sentinel2\"].get(\"sceneCount\", 0)} scenes ({h[\"sources\"][\"sentinel2\"].get(\"recentSceneCount72h\", 0)} recent)')
+            if 'nisar_gcov' in h.get('sources', {}):
+                print(f'**NISAR GCOV**: {h[\"sources\"][\"nisar_gcov\"].get(\"sceneCount\", 0)} scenes ({h[\"sources\"][\"nisar_gcov\"].get(\"changeCount\", 0)} changes)')
+            if 'nisar_gslc' in h.get('sources', {}):
+                print(f'**NISAR GSLC**: {h[\"sources\"][\"nisar_gslc\"].get(\"sceneCount\", 0)} scenes')
+            " >> $GITHUB_STEP_SUMMARY
+          else
+            echo "ℹ️ Summary: Pipeline run completed. Overview artifacts not generated in this run." >> $GITHUB_STEP_SUMMARY
+          fi
 
       - name: Notify (Slack/Email)
         if: failure()
         run: |
-          echo "Workflow failed. Check logs."
-          # Add Slack webhook or email notification here
+          echo "Workflow reported errors. Check logs."
