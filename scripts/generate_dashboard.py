@@ -98,6 +98,18 @@ def build_image_catalog() -> dict[str, list[dict[str, Any]]]:
                 "cloudPct": cloud_pct,
                 "isCloudy": cloud_pct > 30.0,
             })
+        elif "_composite" in fname:
+            feature_key = fname.split("_composite")[0]
+            cloud_pct = calculate_cloud_cover(str(p))
+            catalog.setdefault(feature_key, []).append({
+                "type": "composite",
+                "filename": fname,
+                "path": f"../imagery_history/{fname}",
+                "date": "Reference Baseline",
+                "label": "☀️ Cloud-Free Baseline Composite",
+                "cloudPct": cloud_pct,
+                "isCloudy": False,
+            })
         elif "_diff_" in fname:
             feature_key = fname.split("_diff_")[0]
             diff_part = fname.split("_diff_")[1].replace(".png", "")
@@ -564,9 +576,11 @@ def build_dashboard_html() -> str:
           {feature_options_html}
         </select>
         <select id="gallery-type-filter" class="filter-select" onchange="renderImageGallery()">
-          <option value="all">All Image Types (Diff Maps + Optical)</option>
-          <option value="diff">Difference Heatmaps Only</option>
-          <option value="sentinel2">Sentinel-2 Optical Passes Only</option>
+          <option value="all">All Image Types (Composites, Passes & Diffs)</option>
+          <option value="composite">☀️ Cloud-Free Baselines Only</option>
+          <option value="sentinel2">🛰️ Sentinel-2 Optical Passes Only</option>
+          <option value="diff">🎨 Difference Heatmaps Only</option>
+          <option value="ships">🚢 Vessel Detections (CV)</option>
         </select>
         <select id="gallery-cloud-filter" class="filter-select" onchange="renderImageGallery()">
           <option value="all">☁️ All Cloud Levels</option>
@@ -950,7 +964,11 @@ def build_dashboard_html() -> str:
           }}
 
           let cloudBadge = '';
-          if (img.cloudPct !== null && img.cloudPct !== undefined) {{
+          if (img.type === 'composite') {{
+            cloudBadge = `<span style="background: rgba(16,185,129,0.3); color:#34d399; padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; font-weight:700; border: 1px solid rgba(16,185,129,0.5);">☀️ BASELINE (${{img.cloudPct}}% cloud)</span>`;
+          }} else if (img.type === 'ships') {{
+            cloudBadge = `<span style="background: rgba(139,92,246,0.3); color:#a78bfa; padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; font-weight:700;">🚢 CV DETECTION</span>`;
+          }} else if (img.cloudPct !== null && img.cloudPct !== undefined) {{
             if (img.cloudPct < 20) {{
               cloudBadge = `<span style="background: rgba(16,185,129,0.2); color:#34d399; padding: 2px 6px; border-radius: 4px; font-size: 0.7rem;">☀️ ${{img.cloudPct}}% cloud</span>`;
             }} else if (img.cloudPct < 35) {{

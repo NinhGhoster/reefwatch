@@ -129,8 +129,10 @@ def create_diff_visualization(rgb1, rgb2, output_path):
 
 
 def parse_date_from_filename(path):
-    """Extract date from filename like feature_sentinel2_2026-03-28.png"""
+    """Extract date from filename like feature_sentinel2_2026-03-28.png or composite"""
     basename = os.path.basename(path)
+    if "_composite" in basename:
+        return "baseline_composite"
     # Look for YYYY-MM-DD pattern in the filename
     import re
     match = re.search(r'(\d{4}-\d{2}-\d{2})', basename)
@@ -268,15 +270,46 @@ def auto_compare(feature_key=None):
     return results
 
 
+def compare_against_composite(feature_key: str, image_path: str | None = None):
+    """Compare an optical image against the feature's multi-temporal cloud-free composite."""
+    from cloud_filter import composite_feature
+
+    composite_path = os.path.join(IMAGERY_DIR, f"{feature_key}_composite_latest.png")
+    if not os.path.exists(composite_path):
+        print(f"Generating cloud-free composite reference for {feature_key}...")
+        res = composite_feature(feature_key)
+        if not res:
+            print(f"Could not generate composite for {feature_key} (need at least 2 passes).")
+            return None
+
+    if not image_path:
+        images = find_sentinel2_images(feature_key)
+        if not images:
+            print(f"No Sentinel-2 passes found for {feature_key}.")
+            return None
+        image_path = sorted(images)[-1]
+
+    print(f"Comparing latest pass ({os.path.basename(image_path)}) against cloud-free composite baseline...")
+    result = compare_images(composite_path, image_path, feature_key)
+    result["is_baseline_comparison"] = True
+    log_result(result)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description="Sentinel-2 change detection")
     parser.add_argument("--feature", help="Feature key to process")
     parser.add_argument("--auto", action="store_true", help="Auto-compare all consecutive pairs")
     parser.add_argument("--image1", help="First image path")
     parser.add_argument("--image2", help="Second image path")
+    parser.add_argument("--against-composite", action="store_true", help="Compare image against multi-temporal cloud-free composite baseline")
     args = parser.parse_args()
 
-    if args.image1 and args.image2:
+    if args.against_composite and args.feature:
+        result = compare_against_composite(args.feature, args.image2)
+        if result:
+            print(f"✅ Baseline comparison completed: SSIM={result['ssim']}, Level={result['change_level']}, Heatmap={result['visualization']}")
+    elif args.image1 and args.image2:
         result = compare_images(args.image1, args.image2)
         log_result(result)
     elif args.auto or args.feature:

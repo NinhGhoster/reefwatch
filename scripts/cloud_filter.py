@@ -16,7 +16,14 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
+import glob
+import os
+import sys
+import warnings
 from pathlib import Path
+from typing import Any
+
 import numpy as np
 from PIL import Image
 
@@ -181,3 +188,179 @@ def assess_cloud_interference(
         "recommendation": recommendation,
         "status_label": status_label,
     }
+
+
+def generate_cloud_free_composite(
+    image_inputs: list[str | Path | np.ndarray | Image.Image],
+    target_size: tuple[int, int] | None = None,
+    include_shadow_mask: bool = True,
+    output_path: str | Path | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Generate a high-quality cloud-free optical composite using multi-temporal median filtering.
+
+    Filters out cloud and cloud-shadow pixels across multi-temporal optical passes of a feature,
+    calculating the median clear-sky reflectance per pixel.
+
+    Args:
+        image_inputs: List of file paths, PIL Images, or numpy arrays.
+        target_size: (width, height) tuple to normalize dimensions; defaults to first image's size.
+        include_shadow_mask: If True, masks out detected cloud shadows in addition to clouds.
+        output_path: Optional path to save the resulting composite PNG image.
+
+    Returns:
+        composite_rgb: (H, W, 3) uint8 numpy array of the cloud-free composite.
+        metadata: Dictionary with stacking and quality metrics.
+    """
+    if not image_inputs:
+        raise ValueError("At least one image input is required for compositing.")
+
+    # Determine reference dimensions
+    first_rgb = load_rgb(image_inputs[0])
+    if target_size is not None:
+        ref_w, ref_h = target_size
+    else:
+        ref_h, ref_w = first_rgb.shape[:2]
+
+    loaded_arrays: list[np.ndarray] = []
+    stack: list[np.ndarray] = []
+    cloud_pcts: list[float] = []
+
+    for item in image_inputs:
+        rgb = load_rgb(item)
+        if rgb.shape[1] != ref_w or rgb.shape[0] != ref_h:
+            pil_img = Image.fromarray(rgb).resize((ref_w, ref_h), Image.LANCZOS)
+            rgb = np.array(pil_img)
+        loaded_arrays.append(rgb)
+
+        c_mask = detect_cloud_mask(rgb)
+        c_pct = round(float(np.sum(c_mask) / c_mask.size * 100.0), 2)
+        cloud_pcts.append(c_pct)
+
+        bad_mask = c_mask
+        if include_shadow_mask:
+            s_mask = detect_cloud_shadow_mask(rgb)
+            bad_mask = c_mask | s_mask
+
+        arr_float = rgb.astype(np.float32)
+        arr_float[bad_mask] = np.nan
+        stack.append(arr_float)
+
+    stack_arr = np.stack(stack, axis=0)  # (N, H, W, 3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        composite = np.nanmedian(stack_arr, axis=0)
+
+    # For pixels where every single pass was obscured by clouds, fall back to global median
+    nan_mask = np.isnan(composite)
+    fallback_count = int(np.sum(nan_mask[:, :, 0]))
+    if np.any(nan_mask):
+        all_stack = np.stack([a.astype(np.float32) for a in loaded_arrays], axis=0)
+        fallback_median = np.median(all_stack, axis=0)
+        composite[nan_mask] = fallback_median[nan_mask]
+
+    composite_rgb = np.clip(composite, 0, 255).astype(np.uint8)
+    composite_cloud_pct = calculate_cloud_cover(composite_rgb)
+    total_pixels = ref_h * ref_w
+    clear_coverage_pct = round(100.0 * (total_pixels - fallback_count) / total_pixels, 2)
+
+    metadata: dict[str, Any] = {
+        "images_stacked": len(image_inputs),
+        "dimensions": [ref_w, ref_h],
+        "input_cloud_pcts": cloud_pcts,
+        "input_mean_cloud_pct": round(float(np.mean(cloud_pcts)), 2),
+        "composite_cloud_pct": composite_cloud_pct,
+        "clear_coverage_pct": clear_coverage_pct,
+        "fallback_cloud_pixels": fallback_count,
+    }
+
+    if output_path is not None:
+        out_p = Path(output_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(composite_rgb).save(out_p)
+        metadata["output_path"] = str(out_p)
+
+    return composite_rgb, metadata
+
+
+def composite_feature(
+    feature_key: str,
+    imagery_dir: Path | str | None = None,
+    output_dir: Path | str | None = None,
+    min_images: int = 2,
+    max_images: int = 15,
+) -> tuple[np.ndarray, dict[str, Any]] | None:
+    """Generate and save a cloud-free composite reference image for a specific feature.
+
+    Scans imagery_history/ for optical passes of the feature, sorts chronologically,
+    and saves to {output_dir}/{feature_key}_composite_latest.png.
+    """
+    base_dir = Path(__file__).resolve().parent.parent
+    img_dir = Path(imagery_dir) if imagery_dir else base_dir / "imagery_history"
+    out_dir = Path(output_dir) if output_dir else img_dir
+
+    if not img_dir.exists():
+        print(f"Directory {img_dir} does not exist.", file=sys.stderr)
+        return None
+
+    # Find Sentinel-2 images for this feature
+    pattern = str(img_dir / f"{feature_key}_sentinel2_*.png")
+    matches = sorted(glob.glob(pattern))
+
+    # Also check Planet/MODIS if no Sentinel-2
+    if not matches:
+        pattern = str(img_dir / f"{feature_key}_*.png")
+        matches = sorted([m for m in glob.glob(pattern) if "_diff_" not in m and "_ships" not in m and "_composite" not in m])
+
+    if len(matches) < min_images:
+        print(f"Insufficient images for {feature_key}: found {len(matches)} (minimum {min_images}).")
+        return None
+
+    # Take the most recent up to max_images
+    selected_matches = matches[-max_images:]
+    out_file = out_dir / f"{feature_key}_composite_latest.png"
+    composite_rgb, meta = generate_cloud_free_composite(selected_matches, output_path=out_file)
+    meta["featureKey"] = feature_key
+    meta["sourceImages"] = [Path(m).name for m in selected_matches]
+    return composite_rgb, meta
+
+
+def main():
+    parser = argparse.ArgumentParser(description="ReefWatch Cloud Filter & Multi-Temporal Compositor")
+    parser.add_argument("-c", "--composite", help="Generate cloud-free composite for a specific feature key")
+    parser.add_argument("--all-composites", action="store_true", help="Generate composites for all features with >= min-images passes")
+    parser.add_argument("--check", help="Check cloud cover percentage and masks for a specific image")
+    parser.add_argument("--min-images", type=int, default=3, help="Minimum images needed for compositing")
+    args = parser.parse_args()
+
+    if args.check:
+        pct = calculate_cloud_cover(args.check)
+        print(f"Cloud cover for {args.check}: {pct}%")
+    elif args.composite:
+        res = composite_feature(args.composite, min_images=args.min_images)
+        if res:
+            _, meta = res
+            print(f"✅ Created composite for {args.composite}:")
+            print(f"   • Images Stacked: {meta['images_stacked']}")
+            print(f"   • Input Cloud Mean: {meta['input_mean_cloud_pct']}% -> Composite Cloud: {meta['composite_cloud_pct']}%")
+            print(f"   • Clear Surface Coverage: {meta['clear_coverage_pct']}%")
+            print(f"   • Saved to: {meta.get('output_path')}")
+    elif args.all_composites:
+        base_dir = Path(__file__).resolve().parent.parent
+        img_dir = base_dir / "imagery_history"
+        s2_files = glob.glob(str(img_dir / "*_sentinel2_*.png"))
+        features = sorted(list(set(Path(f).name.split("_sentinel2_")[0] for f in s2_files)))
+        print(f"Generating cloud-free composites for {len(features)} features...")
+        count = 0
+        for feat in features:
+            res = composite_feature(feat, min_images=args.min_images)
+            if res:
+                count += 1
+                _, meta = res
+                print(f"  [{count}/{len(features)}] {feat:<24}: {meta['images_stacked']} passes -> {meta['composite_cloud_pct']}% clouds")
+        print(f"✅ Finished! Successfully generated {count} composites.")
+    else:
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    main()

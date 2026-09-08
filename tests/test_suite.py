@@ -424,6 +424,38 @@ class TestCloudFilter(unittest.TestCase):
         self.assertTrue(res_cloudy["is_cloud_obscured"])
         self.assertEqual(res_cloudy["cloud_pct_image2"], 100.0)
 
+    def test_generate_cloud_free_composite(self):
+        from cloud_filter import calculate_cloud_cover, generate_cloud_free_composite
+
+        # Base clear ocean with an outpost
+        base = np.full((100, 100, 3), 40, dtype=np.uint8)
+        base[40:60, 40:60] = [180, 160, 120]  # Sand cay / outpost
+
+        # Pass 1: cloud in top-left (25% cloud)
+        p1 = base.copy()
+        p1[0:40, 0:40] = 245
+
+        # Pass 2: cloud in top-right (25% cloud)
+        p2 = base.copy()
+        p2[0:40, 60:100] = 245
+
+        # Pass 3: cloud in bottom-left (25% cloud)
+        p3 = base.copy()
+        p3[60:100, 0:40] = 245
+
+        comp_rgb, meta = generate_cloud_free_composite([p1, p2, p3])
+        self.assertEqual(comp_rgb.shape, (100, 100, 3))
+        self.assertEqual(meta["images_stacked"], 3)
+        self.assertEqual(meta["clear_coverage_pct"], 100.0)
+        self.assertLess(meta["composite_cloud_pct"], 1.0)
+        self.assertEqual(calculate_cloud_cover(comp_rgb), 0.0)
+
+    def test_composite_feature_graceful_missing(self):
+        from cloud_filter import composite_feature
+
+        res = composite_feature("non_existent_feature_xyz", min_images=2)
+        self.assertIsNone(res)
+
 
 class TestShipDetection(unittest.TestCase):
     """Test Computer Vision ship detection pipeline components."""
