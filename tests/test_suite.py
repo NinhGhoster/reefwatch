@@ -213,11 +213,15 @@ class TestS2CorrelationAndOSINT(unittest.TestCase):
     def test_osint_crossref_report_generation(self):
         import osint_crossref
 
-        # Test report generation
-        with contextlib.redirect_stdout(io.StringIO()):
-            osint_crossref.generate_osint_report([])
         report_path = DERIVED_DIR / "osint_crossref_report.json"
-        self.assertTrue(report_path.exists())
+        original_content = report_path.read_text(encoding="utf-8") if report_path.exists() else None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                osint_crossref.generate_osint_report([])
+            self.assertTrue(report_path.exists())
+        finally:
+            if original_content is not None:
+                report_path.write_text(original_content, encoding="utf-8")
 
 
 class TestAlertAndDailyReport(unittest.TestCase):

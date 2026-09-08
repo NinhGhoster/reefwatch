@@ -44,6 +44,7 @@ PLANET_CHANGES = BASE_DIR / "planet_changes.jsonl"
 PLANET_FETCH_LOG = BASE_DIR / "planet_fetch_log.jsonl"
 NISAR_FETCH_LOG = BASE_DIR / "nisar_fetch_log.jsonl"
 NISAR_CHANGES = BASE_DIR / "nisar_changes.jsonl"
+SENTINEL2_CHANGES = BASE_DIR / "sentinel2_changes.jsonl"
 ANALYST_NOTES_LOG = BASE_DIR / "analyst_notes.jsonl"
 AIRCRAFT_LOGS = [
     BASE_DIR / "aircraft_detections.jsonl",
@@ -369,6 +370,77 @@ def export_changes(features_by_key: dict[str, dict[str, Any]]) -> list[dict[str,
             }
         )
 
+    if SENTINEL2_CHANGES.exists():
+        candidates_by_feature: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        seen_s2 = set()
+        for raw in load_jsonl(SENTINEL2_CHANGES):
+            feature_key = raw.get("feature") or raw.get("feature_key")
+            if feature_key not in features_by_key:
+                continue
+            before_date = raw.get("date1")
+            after_date = raw.get("date2")
+            if not before_date or not after_date:
+                continue
+            pair_key = (feature_key, before_date, after_date)
+            if pair_key in seen_s2:
+                continue
+            seen_s2.add(pair_key)
+
+            if raw.get("change_level") == "cloud_obscured":
+                continue
+
+            diff_pct = float(raw.get("pixel_diff_pct") or 0.0)
+            ssim_val = float(raw.get("ssim") or 1.0)
+            if diff_pct >= 25.0 and ssim_val <= 0.60:
+                candidates_by_feature[feature_key].append(raw)
+
+        # Ingest the top most significant candidate change per feature
+        for feature_key, items in sorted(candidates_by_feature.items()):
+            items.sort(key=lambda x: (-float(x.get("pixel_diff_pct") or 0), float(x.get("ssim") or 1.0)))
+            top_raw = items[0]
+            before_date = top_raw["date1"]
+            after_date = top_raw["date2"]
+            change_id = f"change:sentinel2:{feature_key}:{before_date}:{after_date}"
+
+            diff_pct = float(top_raw.get("pixel_diff_pct") or 0.0)
+            ssim_val = float(top_raw.get("ssim") or 1.0)
+            ndvi_val = float(top_raw.get("ndvi_change") or 0.0)
+
+            cls_type = "major_change"
+            if ndvi_val >= 0.10:
+                cls_type = "new_construction"
+            elif diff_pct >= 45.0:
+                cls_type = "major_change"
+            else:
+                cls_type = "significant_change"
+
+            conf = round(min(0.95, max(0.60, (1.0 - ssim_val) * 0.5 + (diff_pct / 100.0) * 0.5)), 2)
+            default_status = "pending"
+
+            vis_path = top_raw.get("visualization", "")
+            diff_filename = os.path.basename(vis_path) if vis_path else None
+
+            rows.append(
+                {
+                    "id": change_id,
+                    "featureId": f"feature:{feature_key}",
+                    "source": "sentinel2",
+                    "beforeSceneId": f"scene:sentinel2:{feature_key}:{before_date}",
+                    "afterSceneId": f"scene:sentinel2:{feature_key}:{after_date}",
+                    "detectedAt": top_raw.get("timestamp") or now_iso(),
+                    "classification": cls_type,
+                    "confidence": conf,
+                    "metrics": {
+                        "ssim": ssim_val,
+                        "pixelDiffPct": diff_pct,
+                        "ndviChange": ndvi_val,
+                        "diffImage": diff_filename,
+                    },
+                    "reviewStatus": review_status_overrides.get(change_id, default_status),
+                    "raw": sanitize_secret_safe(top_raw),
+                }
+            )
+
     write_jsonl(DERIVED_DIR / "changes.jsonl", rows)
     return rows
 
@@ -451,7 +523,8 @@ def export_traffic(features_by_key: dict[str, dict[str, Any]]) -> list[dict[str,
         feature_key = raw.get("feature_key")
         if feature_key not in features_by_key:
             continue
-        captured_at = raw.get("timestamp") or now_iso()
+        date_str = raw.get("date")
+        captured_at = f"{date_str}T00:00:00Z" if date_str else (raw.get("timestamp") or now_iso())
         for idx, det in enumerate(raw.get("detections", [])):
             rows.append({
                 "id": make_observation_id("vessel", feature_key, captured_at, f"cv_{idx}"),

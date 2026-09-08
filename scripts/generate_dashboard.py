@@ -300,6 +300,20 @@ def build_dashboard_html() -> str:
     tbody tr:hover {{ background: #1E293B; }}
     .status-badge {{ display: inline-flex; align-items: center; justify-content: center; padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.5px; }}
 
+    /* Status Pills & Priority Badges */
+    .status-pill {{ display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.3px; border: 1px solid transparent; }}
+    .status-confirmed {{ background: rgba(16, 185, 129, 0.2); color: #34d399; border-color: #10b981; }}
+    .status-pending {{ background: rgba(234, 179, 8, 0.2); color: #facc15; border-color: #eab308; }}
+    .status-deferred {{ background: rgba(249, 115, 22, 0.2); color: #fb923c; border-color: #f97316; }}
+    .status-dismissed {{ background: rgba(148, 163, 184, 0.15); color: #94a3b8; border-color: #475569; }}
+    
+    .priority-badge {{ display: inline-flex; align-items: center; justify-content: center; padding: 2px 7px; border-radius: 4px; font-size: 0.72rem; font-weight: 700; margin-left: 6px; }}
+    .priority-1 {{ background: rgba(239, 68, 68, 0.25); color: #f87171; border: 1px solid #ef4444; }}
+    .priority-2 {{ background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }}
+    .priority-3 {{ background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid #3b82f6; }}
+    
+    .code-snippet {{ background: #090d16; border: 1px solid #1e293b; border-radius: 6px; padding: 8px 12px; font-family: 'Fira Code', monospace; font-size: 0.8rem; color: #38bdf8; display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }}
+
     /* Modal & Lightbox */
     .modal-overlay {{ display: none; position: fixed; inset: 0; background: rgba(15,23,42,0.85); z-index: 100; backdrop-filter: blur(8px); justify-content: center; align-items: center; padding: 24px; animation: fadeIn 0.2s ease; }}
     .modal-overlay.open {{ display: flex; }}
@@ -323,7 +337,7 @@ def build_dashboard_html() -> str:
       <button class="nav-btn" onclick="switchScreen('gallery')">🖼️ Imagery & Diff Maps <span class="badge" style="background:#059669;" id="nav-images-badge">1090</span></button>
             <button class="nav-btn" onclick="switchScreen('features')">🏝️ Features (77)</button>
       <button class="nav-btn" onclick="switchScreen('ships')">🚢 Ship Detections (CV) <span class="badge" id="nav-ships-badge" style="background:#8b5cf6;">0</span></button>
-      <button class="nav-btn" onclick="switchScreen('queue')">⚡ Triage Log</button>
+      <button class="nav-btn" onclick="switchScreen('queue')">⚡ Review Queue <span class="badge" id="nav-queue-badge" style="background:#f59e0b;">39</span></button>
       <button class="nav-btn" onclick="switchScreen('health')">🛰️ Source Health</button>
     </nav>
   </header>
@@ -435,6 +449,7 @@ def build_dashboard_html() -> str:
         <button id="btn-tab-optical" class="sub-tab-btn active" onclick="switchEvidenceTab('tab-optical')">📸 Optical Detection Matrix (39)</button>
         <button id="btn-tab-sar" class="sub-tab-btn" onclick="switchEvidenceTab('tab-sar')">📡 Radar SAR Metrics (NISAR)</button>
         <button id="btn-tab-validation" class="sub-tab-btn" onclick="switchEvidenceTab('tab-validation')">🛰️ Multi-Sensor Correlation (81.8%)</button>
+        <button id="btn-tab-osint" class="sub-tab-btn" onclick="switchEvidenceTab('tab-osint')">🌐 OSINT Cross-Reference (6)</button>
         <button id="btn-tab-notes" class="sub-tab-btn" onclick="switchEvidenceTab('tab-notes')">📝 Analyst Audit Trail (10)</button>
       </div>
 
@@ -513,6 +528,29 @@ def build_dashboard_html() -> str:
               </tr>
             </thead>
             <tbody id="notes-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 5: OSINT CROSS-REFERENCE -->
+      <div id="tab-osint" class="evidence-tab-pane" style="display: none;">
+        <div style="margin-bottom: 14px; color: var(--text-muted); font-size: 0.88rem;">
+          Corroborated intelligence findings cross-referencing SAR/optical detections against international think tanks (AMTI/CSIS), naval defense journalists (Naval News), and regional OSINT observers.
+        </div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th>Detection Window</th>
+                <th>OSINT Source</th>
+                <th>Reliability</th>
+                <th>Intelligence Finding / Report Title</th>
+                <th>Report Date</th>
+                <th>Relevance</th>
+              </tr>
+            </thead>
+            <tbody id="osint-table-body"></tbody>
           </table>
         </div>
       </div>
@@ -617,8 +655,28 @@ def build_dashboard_html() -> str:
 
     <!-- SCREEN 5: REVIEW / TRIAGE LOG -->
     <section id="screen-queue" class="screen">
-      <h1>Analyst Triage & Decision Ledger</h1>
-      <p class="subtitle">Chronological record of triaged change detections and analyst evaluations</p>
+      <h1>Analyst Triage & Review Queue</h1>
+      <p class="subtitle">Human-in-the-loop review workflow: verify candidate change detections, inspect optical diff heatmaps, and execute review actions</p>
+
+      <div class="filter-bar" style="margin-bottom: 16px; justify-content: space-between; gap: 12px;">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="queue-status-buttons">
+          <button class="sub-tab-btn active" id="queue-filter-all" onclick="setQueueStatusFilter('all')">All Changes (<span id="count-all">0</span>)</button>
+          <button class="sub-tab-btn" id="queue-filter-pending" onclick="setQueueStatusFilter('pending')" style="color: #facc15;">⚡ Pending Review (<span id="count-pending">0</span>)</button>
+          <button class="sub-tab-btn" id="queue-filter-confirmed" onclick="setQueueStatusFilter('confirmed')" style="color: #34d399;">✓ Confirmed (<span id="count-confirmed">0</span>)</button>
+          <button class="sub-tab-btn" id="queue-filter-deferred" onclick="setQueueStatusFilter('deferred')" style="color: #fb923c;">⏳ Deferred (<span id="count-deferred">0</span>)</button>
+          <button class="sub-tab-btn" id="queue-filter-dismissed" onclick="setQueueStatusFilter('dismissed')" style="color: #94a3b8;">Dismissed (<span id="count-dismissed">0</span>)</button>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <select id="queue-feature-filter" class="search-input filter-select" onchange="renderReviewQueue()" style="min-width: 200px;">
+            {feature_options_html}
+          </select>
+          <select id="queue-sensor-filter" class="filter-select" onchange="renderReviewQueue()">
+            <option value="all">All Sensors (Optical + SAR)</option>
+            <option value="sentinel2">🛰️ Sentinel-2 (10m)</option>
+            <option value="nisar">📡 NISAR SAR</option>
+          </select>
+        </div>
+      </div>
 
       <div class="triage-deck" id="triage-deck"></div>
     </section>
@@ -683,7 +741,8 @@ def build_dashboard_html() -> str:
       renderOpticalTable();
       renderSarTable();
       renderValidationTable();
-      renderShipsTable(); // Added this call
+      renderOsintTable();
+      renderShipsTable();
       renderNotesTable();
       renderImageGallery();
       renderFeaturesTable();
@@ -787,8 +846,59 @@ def build_dashboard_html() -> str:
       }});
     }}
 
+    function renderOsintTable() {{
+      const tbody = document.getElementById('osint-table-body');
+      if (!tbody) return;
+      tbody.innerHTML = '';
+
+      const details = DATA.osintReport?.details || [];
+      let rowCount = 0;
+
+      details.forEach(item => {{
+        const featName = (item.feature || '').replace(/_/g, ' ');
+        const nisar = item.nisar_change || {{}};
+        const dateWindow = `${{nisar.date_previous || '—'}} &rarr; ${{nisar.date_current || '—'}}`;
+        const osintResults = item.osint_results || [];
+
+        osintResults.forEach(src => {{
+          const findings = src.findings || [];
+          findings.forEach(f => {{
+            rowCount++;
+            const tr = document.createElement('tr');
+            
+            const relBadge = f.relevance === 'high' 
+              ? '<span class="status-pill" style="background:rgba(239, 68, 68, 0.2); color:#f87171; border:1px solid #ef4444;">High Match</span>'
+              : '<span class="status-pill status-deferred">Moderate</span>';
+
+            const reliabilityBadge = src.reliability === 'high'
+              ? '<span style="color:#34d399; font-weight:600;">Tier-1 High</span>'
+              : '<span style="color:#fbbf24;">Tier-2 Medium</span>';
+
+            tr.innerHTML = `
+              <td style="font-weight: 600; text-transform: capitalize;">${{featName}}</td>
+              <td style="font-size: 0.85rem; color: #94a3b8; white-space: nowrap;">${{dateWindow}}</td>
+              <td><strong>${{src.source_name}}</strong><br><span style="font-size:0.75rem; color:var(--text-muted); text-transform:capitalize;">${{(src.source_type || '').replace('_', ' ')}}</span></td>
+              <td>${{reliabilityBadge}}</td>
+              <td>
+                <a href="${{f.url}}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa; text-decoration:none; font-weight:600; display:block; margin-bottom:4px;">${{f.title}} &nearr;</a>
+                <div style="font-size: 0.8rem; color: var(--text-muted); line-height: 1.3;">${{f.snippet || ''}}</div>
+              </td>
+              <td style="font-size: 0.85rem; white-space: nowrap;">${{f.date || '—'}}</td>
+              <td>${{relBadge}}</td>
+            `;
+            tbody.appendChild(tr);
+          }});
+        }});
+      }});
+
+      if (rowCount === 0) {{
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:24px;">No OSINT intelligence report findings recorded.</td></tr>';
+      }}
+    }}
+
     function renderNotesTable() {{
       const tbody = document.getElementById('notes-table-body');
+      if (!tbody) return;
       tbody.innerHTML = '';
 
       DATA.rawNotes.forEach(n => {{
@@ -918,29 +1028,244 @@ def build_dashboard_html() -> str:
       }});
     }}
 
+    let currentQueueStatusFilter = 'all';
+
+    function setQueueStatusFilter(status) {{
+      currentQueueStatusFilter = status;
+      document.querySelectorAll('#queue-status-buttons button').forEach(b => b.classList.remove('active'));
+      const activeBtn = document.getElementById('queue-filter-' + status);
+      if (activeBtn) activeBtn.classList.add('active');
+      renderReviewQueue();
+    }}
+
+    function copyCliCommand(cmd, btn) {{
+      navigator.clipboard.writeText(cmd).then(() => {{
+        const orig = btn.innerText;
+        btn.innerText = '✓ Copied!';
+        setTimeout(() => {{ btn.innerText = orig; }}, 2000);
+      }}).catch(() => {{
+        prompt('Copy CLI command:', cmd);
+      }});
+    }}
+
     function renderReviewQueue() {{
       const deck = document.getElementById('triage-deck');
+      if (!deck) return;
       deck.innerHTML = '';
 
-      DATA.changes.forEach(item => {{
+      const featureFilter = (document.getElementById('queue-feature-filter')?.value || '').toLowerCase();
+      const sensorFilter = document.getElementById('queue-sensor-filter')?.value || 'all';
+
+      // Deduplicate DATA.changes by item.id so repeated passes don't duplicate cards
+      const seenIds = new Set();
+      const allChanges = [];
+      (DATA.changes || []).forEach(item => {{
+        if (!seenIds.has(item.id)) {{
+          seenIds.add(item.id);
+          allChanges.push(item);
+        }}
+      }});
+
+      // Tally status counts
+      let countAll = allChanges.length;
+      let countPending = 0;
+      let countConfirmed = 0;
+      let countDeferred = 0;
+      let countDismissed = 0;
+
+      allChanges.forEach(item => {{
+        const st = item.reviewStatus || 'pending';
+        if (st === 'pending') countPending++;
+        else if (st === 'confirmed') countConfirmed++;
+        else if (st === 'deferred') countDeferred++;
+        else if (st === 'dismissed') countDismissed++;
+      }});
+
+      // Update counters in UI
+      const elAll = document.getElementById('count-all');
+      if (elAll) elAll.innerText = countAll;
+      const elPending = document.getElementById('count-pending');
+      if (elPending) elPending.innerText = countPending;
+      const elConfirmed = document.getElementById('count-confirmed');
+      if (elConfirmed) elConfirmed.innerText = countConfirmed;
+      const elDeferred = document.getElementById('count-deferred');
+      if (elDeferred) elDeferred.innerText = countDeferred;
+      const elDismissed = document.getElementById('count-dismissed');
+      if (elDismissed) elDismissed.innerText = countDismissed;
+
+      const navBadge = document.getElementById('nav-queue-badge');
+      if (navBadge) navBadge.innerText = countPending;
+
+      // Filter changes
+      const filtered = allChanges.filter(item => {{
+        const st = item.reviewStatus || 'pending';
+        if (currentQueueStatusFilter !== 'all' && st !== currentQueueStatusFilter) return false;
+
+        if (featureFilter) {{
+          const featId = (item.featureId || '').toLowerCase();
+          if (!featId.includes(featureFilter)) return false;
+        }}
+
+        if (sensorFilter !== 'all') {{
+          const src = item.source || '';
+          if (sensorFilter === 'sentinel2' && !src.includes('sentinel2')) return false;
+          if (sensorFilter === 'nisar' && !src.includes('nisar')) return false;
+        }}
+
+        return true;
+      }});
+
+      // Sort: Pending first (P1 -> P2 -> P3, then confidence desc), then confirmed, then deferred
+      filtered.sort((a, b) => {{
+        const statusOrder = {{ 'pending': 0, 'deferred': 1, 'confirmed': 2, 'dismissed': 3 }};
+        const stA = statusOrder[a.reviewStatus || 'pending'] ?? 4;
+        const stB = statusOrder[b.reviewStatus || 'pending'] ?? 4;
+        if (stA !== stB) return stA - stB;
+
+        const fA = DATA.features.find(f => f.id === a.featureId) || {{ priority: 2 }};
+        const fB = DATA.features.find(f => f.id === b.featureId) || {{ priority: 2 }};
+        const pA = fA.priority || 2;
+        const pB = fB.priority || 2;
+        if (pA !== pB) return pA - pB;
+
+        return (b.confidence || 0) - (a.confidence || 0);
+      }});
+
+      if (filtered.length === 0) {{
+        deck.innerHTML = `
+          <div style="background: #111827; border: 1px dashed #334155; border-radius: 8px; padding: 40px; text-align: center; color: var(--text-muted);">
+            <div style="font-size: 2rem; margin-bottom: 12px;">✅</div>
+            <div style="font-size: 1.1rem; font-weight: 600; color: #f8fafc; margin-bottom: 6px;">No Change Detections in this View</div>
+            <div style="font-size: 0.85rem;">All candidate detections matching filter <code>${{currentQueueStatusFilter}}</code> have been processed or none were found.</div>
+          </div>
+        `;
+        return;
+      }}
+
+      filtered.forEach(item => {{
         const card = document.createElement('div');
-        card.style.cssText = 'background: #111827; border: 1px solid #1f293b; border-radius: 8px; padding: 16px; margin-bottom: 12px;';
-        const f = DATA.features.find(feat => feat.id === item.featureId) || {{ name: item.featureId, key: '' }};
-        const statusPill = item.reviewStatus === 'confirmed' ? '<span class="status-pill status-confirmed">✓ CONFIRMED</span>' : (item.reviewStatus === 'deferred' ? '<span class="status-pill status-deferred">⏳ DEFERRED</span>' : '<span class="status-pill status-dismissed">DISMISSED</span>');
+        card.style.cssText = 'background: #111827; border: 1px solid #1f293b; border-radius: 10px; padding: 20px; margin-bottom: 16px; transition: border-color 0.2s;';
+        
+        const f = DATA.features.find(feat => feat.id === item.featureId) || {{ name: item.featureId, key: item.featureId.replace('feature:', ''), claimant: 'Disputed', priority: 2 }};
+        const status = item.reviewStatus || 'pending';
+
+        let statusPill = '';
+        if (status === 'confirmed') {{
+          statusPill = '<span class="status-pill status-confirmed">✓ CONFIRMED</span>';
+        }} else if (status === 'deferred') {{
+          statusPill = '<span class="status-pill status-deferred">⏳ DEFERRED</span>';
+        }} else if (status === 'dismissed') {{
+          statusPill = '<span class="status-pill status-dismissed">DISMISSED</span>';
+        }} else {{
+          statusPill = '<span class="status-pill status-pending">⚡ PENDING REVIEW</span>';
+        }}
+
+        const isS2 = (item.source || '').includes('sentinel2');
+        const sensorBadge = isS2 
+          ? '<span style="background: rgba(16, 185, 129, 0.2); color: #34d399; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">🛰️ Sentinel-2 (10m Optical)</span>'
+          : '<span style="background: rgba(59, 130, 246, 0.2); color: #60a5fa; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">📡 NISAR L-band SAR</span>';
+
+        const confPct = Math.round((item.confidence || 0.8) * 100);
+        const datesStr = item.raw?.date1 && item.raw?.date2 
+          ? `${{item.raw.date1}} &rarr; ${{item.raw.date2}}`
+          : (item.raw?.date_previous && item.raw?.date_current 
+              ? `${{item.raw.date_previous}} &rarr; ${{item.raw.date_current}}` 
+              : (item.detectedAt ? item.detectedAt.split('T')[0] : 'Recent'));
+
+        // Metric badges
+        let metricsHtml = '';
+        if (isS2) {{
+          const pDiff = item.metrics?.pixelDiffPct !== undefined ? item.metrics.pixelDiffPct.toFixed(1) + '%' : '—';
+          const ssimVal = item.metrics?.ssim !== undefined ? item.metrics.ssim.toFixed(4) : '—';
+          const ndviVal = item.metrics?.ndviChange !== undefined ? item.metrics.ndviChange.toFixed(4) : '—';
+          metricsHtml = `
+            <div>Pixel Alteration &Delta;: <strong style="color: #f87171;">${{pDiff}}</strong></div>
+            <div>Optical SSIM: <strong style="color: #fbbf24;">${{ssimVal}}</strong></div>
+            <div>NDVI Change: <strong>${{ndviVal}}</strong></div>
+          `;
+        }} else {{
+          const ampPct = item.metrics?.amplitudeChangePct !== undefined ? '+' + item.metrics.amplitudeChangePct.toFixed(1) + '%' : '—';
+          const pol = item.raw?.polarization || 'HH';
+          const incDb = item.metrics?.amplitudeMeanIncreaseDb !== undefined ? '+' + item.metrics.amplitudeMeanIncreaseDb.toFixed(1) + ' dB' : '—';
+          metricsHtml = `
+            <div>Backscatter &Delta;: <strong style="color: #60a5fa;">${{ampPct}}</strong></div>
+            <div>Polarization: <strong>${{pol}}</strong></div>
+            <div>Mean Inc: <strong>${{incDb}}</strong></div>
+          `;
+        }}
+
+        // Visual links / buttons
+        let actionsHtml = `<button class="btn btn-outline" style="font-size: 0.78rem; padding: 4px 10px; color:#60a5fa; border-color:rgba(59,130,246,0.5);" onclick="viewFeature('${{f.key || item.featureId.replace('feature:', '')}}')">🏝️ View Feature Proof</button>`;
+        
+        const diffImg = item.metrics?.diffImage;
+        if (diffImg) {{
+          actionsHtml = `<button class="btn btn-outline" style="font-size: 0.78rem; padding: 4px 10px; color:#f87171; border-color:rgba(239,68,68,0.6);" onclick="openLightbox('../imagery_history/${{diffImg}}', '🔥 Optical Diff Heatmap: ${{f.name}}'); return false;">🔥 Diff Heatmap</button> ` + actionsHtml;
+        }}
+
+        // If before/after optical scenes exist
+        if (item.raw?.image1 && item.raw?.date1) {{
+          const img1Rel = item.raw.image1.split('imagery_history/').pop();
+          const img2Rel = item.raw.image2?.split('imagery_history/').pop();
+          if (img1Rel && img2Rel) {{
+            actionsHtml = `<button class="btn btn-outline" style="font-size: 0.78rem; padding: 4px 10px; color:#38bdf8; border-color:rgba(56,189,248,0.4);" onclick="openLightbox('../imagery_history/${{img1Rel}}', 'Before Scene (${{item.raw.date1}}): ${{f.name}}'); return false;">📷 ${{item.raw.date1}}</button> `
+              + `<button class="btn btn-outline" style="font-size: 0.78rem; padding: 4px 10px; color:#34d399; border-color:rgba(52,211,153,0.4);" onclick="openLightbox('../imagery_history/${{img2Rel}}', 'After Scene (${{item.raw.date2}}): ${{f.name}}'); return false;">📷 ${{item.raw.date2}}</button> `
+              + actionsHtml;
+          }}
+        }}
+
+        // Match existing note if any
+        const existingNote = (DATA.notes || []).find(n => n.relatedChangeId === item.id || n.featureId === item.featureId);
+        let noteHtml = '';
+        if (existingNote) {{
+          noteHtml = `
+            <div style="background: rgba(15, 23, 42, 0.7); border-left: 3px solid #3b82f6; padding: 8px 12px; margin-top: 12px; font-size: 0.85rem; border-radius: 0 6px 6px 0;">
+              <span style="color: #94a3b8; font-size: 0.75rem; text-transform: uppercase; font-weight:600;">Analyst Assessment (${{existingNote.createdAt?.slice(0, 10)}}):</span>
+              <div style="color: #e2e8f0; margin-top: 2px;">"${{existingNote.text}}"</div>
+            </div>
+          `;
+        }}
+
+        // CLI review helper snippet for pending items
+        let cliHelperHtml = '';
+        if (status === 'pending') {{
+          const safeId = item.id;
+          const confirmCmd = `python3 scripts/review_queue.py --confirm ${{safeId}} --note "Confirmed observation"`;
+          cliHelperHtml = `
+            <div class="code-snippet">
+              <span>CLI: <code>python3 scripts/review_queue.py --confirm "${{safeId}}" --note "..."</code></span>
+              <button class="btn btn-outline" style="font-size: 0.72rem; padding: 3px 8px;" onclick="copyCliCommand('${{confirmCmd}}', this)">📋 Copy Confirm CLI</button>
+            </div>
+          `;
+        }}
 
         card.innerHTML = `
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <div style="font-weight: 700; font-size: 1.05rem;">${{f.name}} <span class="priority-badge priority-${{f.priority || 2}}">P${{f.priority || 2}}</span></div>
-            ${{statusPill}}
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+            <div style="font-weight: 700; font-size: 1.1rem; display: flex; align-items: center; gap: 8px;">
+              <span>${{f.name}}</span>
+              <span class="priority-badge priority-${{f.priority || 2}}">P${{f.priority || 2}}</span>
+              <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 400;">(${{f.claimant || 'Disputed'}})</span>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              ${{sensorBadge}}
+              ${{statusPill}}
+            </div>
           </div>
-          <div style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 8px;">
-            Change ID: <code style="color: #60a5fa;">${{item.id}}</code> • Detected: ${{item.detectedAt ? item.detectedAt.split('T')[0] : 'Recent'}}
+          <div style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 12px; display: flex; gap: 16px; flex-wrap: wrap;">
+            <div>Change ID: <code style="color: #60a5fa;">${{item.id}}</code></div>
+            <div>Pass Range: <strong>${{datesStr}}</strong></div>
           </div>
-          <div style="background: #0f172a; padding: 10px; border-radius: 6px; font-size: 0.85rem; display: flex; gap: 16px; flex-wrap: wrap;">
-            <div>Classification: <strong>${{item.classification}}</strong></div>
-            <div>Confidence: <strong>${{Math.round((item.confidence || 0.85) * 100)}}%</strong></div>
-            ${{item.metrics?.amplitudeChangePct ? `<div>Backscatter Δ: <strong>+${{item.metrics.amplitudeChangePct}}%</strong></div>` : ''}}
+          <div style="background: #0f172a; padding: 12px 16px; border-radius: 8px; font-size: 0.85rem; display: flex; gap: 20px; flex-wrap: wrap; align-items: center; justify-content: space-between;">
+            <div style="display: flex; gap: 20px; flex-wrap: wrap;">
+              <div>Classification: <strong style="text-transform: capitalize;">${{(item.classification || '').replace('_', ' ')}}</strong></div>
+              <div>Confidence: <strong style="color: ${{confPct >= 70 ? '#34d399' : '#fbbf24'}};">${{confPct}}%</strong></div>
+              ${{metricsHtml}}
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px;">
+              ${{actionsHtml}}
+            </div>
           </div>
+          ${{noteHtml}}
+          ${{cliHelperHtml}}
         `;
         deck.appendChild(card);
       }});
