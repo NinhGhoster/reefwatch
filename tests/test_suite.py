@@ -234,6 +234,53 @@ class TestAlertAndDailyReport(unittest.TestCase):
             alerts = alert_engine.generate_all_alerts(hours=48)
         self.assertIsInstance(alerts, list)
 
+    def test_alert_engine_vessel_detection(self):
+        import alert_engine
+
+        features_meta = alert_engine.load_features()
+        vessel_sample = [
+            {
+                "featureId": "feature:spratly_island",
+                "capturedAt": "2026-07-01T00:00:00Z",
+                "metadata": {
+                    "category": "Military",
+                    "class_name": "Destroyer",
+                    "confidence": 0.88,
+                },
+            }
+        ]
+        alerts = alert_engine.format_vessel_alerts(vessel_sample, features_meta)
+        self.assertTrue(len(alerts) > 0)
+        text, severity = alerts[0]
+        self.assertEqual(severity, alert_engine.HIGH)
+        self.assertIn("Military Vessel Detected", text)
+
+    def test_alert_engine_sentinel2_optical(self):
+        import alert_engine
+
+        features_meta = alert_engine.load_features()
+        optical_sample = {
+            "featureId": "feature:subi_reef",
+            "classification": "new_construction",
+            "confidence": 0.85,
+            "metrics": {
+                "ssim": 0.12,
+                "pixelDiffPct": 55.4,
+                "ndviChange": 0.05,
+            },
+            "raw": {
+                "date1": "2026-07-01",
+                "date2": "2026-07-06",
+                "feature": "subi_reef",
+            },
+        }
+        res = alert_engine.format_sentinel2_alert(optical_sample, features_meta)
+        self.assertIsNotNone(res)
+        text, severity = res
+        self.assertEqual(severity, alert_engine.HIGH)
+        self.assertIn("Subi Reef", text)
+        self.assertIn("Pixel Δ", text)
+
     def test_daily_report_generation(self):
         import run_daily_report
 
@@ -241,6 +288,16 @@ class TestAlertAndDailyReport(unittest.TestCase):
             report = run_daily_report.generate_report(hours=24)
         self.assertIsInstance(report, str)
         self.assertIn("SCS Daily Report", report)
+
+    def test_daily_report_multi_sensor_sections(self):
+        import run_daily_report
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            report = run_daily_report.generate_report(is_all=True)
+        self.assertIn("Sentinel-2 Optical", report)
+        self.assertIn("NISAR L-band SAR", report)
+        self.assertIn("Maritime & Vessel Traffic", report)
+        self.assertIn("Analyst Review Queue", report)
 
 
 class TestAnalystWorkflows(unittest.TestCase):
