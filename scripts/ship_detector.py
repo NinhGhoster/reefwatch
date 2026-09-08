@@ -8,7 +8,7 @@ Standalone PyTorch implementation.
 """
 
 import os
-os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 try:
     import torch
@@ -79,11 +79,13 @@ def _build_model():
         backbone,
         num_classes=num_classes_with_bg,
         rpn_anchor_generator=anchor_generator,
+        image_mean=[0.485, 0.456, 0.406],
+        image_std=[0.229, 0.224, 0.225],
         box_score_thresh=0.01,
         box_nms_thresh=0.5,
         box_detections_per_img=100,
-        min_size=400,
-        max_size=1333,
+        min_size=512,
+        max_size=512,
     )
 
     in_features = model.roi_heads.box_predictor.cls_score.in_features
@@ -102,7 +104,7 @@ def _build_model():
     model.roi_heads.postprocess_detections = _patched_postprocess
     return model
 
-def _remap_state_dict(mmdet_sd):
+def _remap_state_dict(mmdet_sd, stage=0):
     new_sd = {}
     for k, v in mmdet_sd.items():
         nk = None
@@ -120,13 +122,18 @@ def _remap_state_dict(mmdet_sd):
             nk = k.replace("rpn_head.rpn_cls.", "rpn.head.cls_logits.")
         elif k.startswith("rpn_head.rpn_reg."):
             nk = k.replace("rpn_head.rpn_reg.", "rpn.head.bbox_pred.")
-        elif k.startswith("roi_head.bbox_head.2.shared_fcs.0."):
+        elif k.startswith(f"roi_head.bbox_head.{stage}.shared_fcs.0."):
             nk = f"roi_heads.box_head.fc6.{k.split('shared_fcs.0.')[1]}"
-        elif k.startswith("roi_head.bbox_head.2.shared_fcs.1."):
+        elif k.startswith(f"roi_head.bbox_head.{stage}.shared_fcs.1."):
             nk = f"roi_heads.box_head.fc7.{k.split('shared_fcs.1.')[1]}"
-        elif k.startswith("roi_head.bbox_head.2.fc_cls."):
+        elif k.startswith(f"roi_head.bbox_head.{stage}.fc_cls."):
+            # Shift index 50 (background in MMDetection) to index 0 (background in torchvision)
+            # MMDetection: 0..49 = vessels, 50 = background
+            # Torchvision: 0 = background, 1..50 = vessels
+            v_shifted = torch.cat([v[50:51], v[0:50]], dim=0)
             nk = f"roi_heads.box_predictor.cls_score.{k.split('fc_cls.')[1]}"
-        elif k.startswith("roi_head.bbox_head.2.fc_reg."):
+            v = v_shifted
+        elif k.startswith(f"roi_head.bbox_head.{stage}.fc_reg."):
             nk = f"roi_heads.box_predictor.bbox_pred.{k.split('fc_reg.')[1]}"
         if nk:
             new_sd[nk] = v
@@ -134,16 +141,22 @@ def _remap_state_dict(mmdet_sd):
 
 _model_cache = None
 
-def load_model():
+def load_model(stage=0):
     global _model_cache
     if _model_cache is not None:
         return _model_cache
 
-    print(f"🔧 Loading ShipRSImageNet Cascade Mask R-CNN...", flush=True)
+    if torch is None:
+        raise ImportError("PyTorch/torchvision is not installed. Ship detection requires torch.")
+
+    if not os.path.exists(MODEL_FILE):
+        raise FileNotFoundError(f"ShipRSImageNet weights not found at: {MODEL_FILE}")
+
+    print(f"🔧 Loading ShipRSImageNet Cascade Mask R-CNN (Stage {stage})...", flush=True)
     model = _build_model()
     
     ckpt = torch.load(MODEL_FILE, map_location="cpu", weights_only=False)
-    remapped = _remap_state_dict(ckpt["state_dict"])
+    remapped = _remap_state_dict(ckpt["state_dict"], stage=stage)
     
     missing, unexpected = model.load_state_dict(remapped, strict=False)
     loaded = len(remapped) - len(unexpected)
@@ -157,22 +170,20 @@ def load_model():
 # Inference
 # ---------------------------------------------------------------------------
 
-def detect_ships(model, image_path, confidence=0.3):
+def detect_ships(model, image_path, confidence=0.20):
+    from torchvision.transforms.functional import to_tensor
     img = Image.open(image_path).convert("RGB")
     w_orig, h_orig = img.size
 
-    transform = transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-    ])
-    img_tensor = transform(img).unsqueeze(0)
+    # Pass [0, 1] tensor directly — FasterRCNN internally normalizes with ImageNet mean/std
+    img_tensor = to_tensor(img).unsqueeze(0)
 
     with torch.no_grad():
         outputs = model(img_tensor)
 
     output = outputs[0]
     detections = []
-    edge_margin = 8  # Ignore edge detections (usually land)
+    edge_margin = 6  # Ignore detections glued right to image bounds
 
     for i in range(len(output["scores"])):
         score = float(output["scores"][i])
@@ -185,21 +196,24 @@ def detect_ships(model, image_path, confidence=0.3):
 
         x1, y1, x2, y2 = output["boxes"][i].tolist()
 
-        # Edge Filter
-        at_left = x1 < edge_margin
-        at_top = y1 < edge_margin
-        at_right = x2 > (w_orig - edge_margin)
-        at_bottom = y2 > (h_orig - edge_margin)
-        if sum([at_left, at_top, at_right, at_bottom]) >= 1:
-            continue
-
         bw, bh = x2 - x1, y2 - y1
         if bw < 2 or bh < 2:
             continue
 
+        # In 10m Sentinel-2 imagery, vessels range from ~10m to 350m (1 to 35 px).
+        # Reject huge boxes (>2.2km or >1.3km width) that correspond to runways or reef perimeters
+        if max(bw, bh) > 220 or min(bw, bh) > 130:
+            continue
+
+        # Edge Filter: discard boxes that span all the way across edge boundaries
+        if (x1 < edge_margin and x2 > (w_orig - edge_margin)) or (y1 < edge_margin and y2 > (h_orig - edge_margin)):
+            continue
+        if sum([x1 < edge_margin, y1 < edge_margin, x2 > (w_orig - edge_margin), y2 > (h_orig - edge_margin)]) >= 3:
+            continue
+
         cls_info = SHIP_CLASSES.get(cls_id, {"name": f"class_{cls_id}", "category": "Unknown", "severity": "low"})
         
-        # We also want to skip 'Dock' or 'Infrastructure' which is not a vessel
+        # Skip 'Dock' or 'Infrastructure' which is not a vessel
         if cls_info["category"] == "Infrastructure":
             continue
 
@@ -220,10 +234,8 @@ def detect_ships(model, image_path, confidence=0.3):
 
 def check_cloud_cover(image_path, max_cloud_pct=40.0):
     try:
-        from cloud_filter import calculate_cloud_cover, detect_cloud_mask
-        img = np.array(Image.open(image_path).convert("RGB"))
-        cloud_mask = detect_cloud_mask(img)
-        cloud_pct = calculate_cloud_cover(cloud_mask)
+        from cloud_filter import calculate_cloud_cover
+        cloud_pct = calculate_cloud_cover(image_path)
         return cloud_pct > max_cloud_pct, round(cloud_pct, 1)
     except Exception:
         return False, 0.0
@@ -283,7 +295,7 @@ def extract_date_from_filename(filename):
             return part
     return None
 
-def process_image(model, image_path, feature_key=None, feature_info=None, confidence=0.3, visualize=False):
+def process_image(model, image_path, feature_key=None, feature_info=None, confidence=0.20, visualize=False):
     basename = os.path.basename(image_path)
     too_cloudy, cloud_pct = check_cloud_cover(image_path)
     if too_cloudy:
@@ -301,7 +313,14 @@ def process_image(model, image_path, feature_key=None, feature_info=None, confid
                                        feature_info.get("lat", 0), feature_info.get("lon", 0))
             det["estimated_lat"], det["estimated_lon"] = lat, lon
 
-    vis_path = annotate_image(image_path, detections) if visualize and detections else None
+    vis_path = None
+    vis_rel = None
+    if detections:
+        stem = Path(image_path).stem
+        vis_filename = f"{stem}_ships.png"
+        vis_path = os.path.join(IMAGERY_DIR, vis_filename)
+        annotate_image(image_path, detections, vis_path)
+        vis_rel = vis_filename
 
     mil = sum(1 for d in detections if d["category"] == "Military")
     merch = sum(1 for d in detections if d["category"] in ("Merchant", "Civilian"))
@@ -315,7 +334,7 @@ def process_image(model, image_path, feature_key=None, feature_info=None, confid
         print(f"  🌊 {basename}: no ships ({elapsed:.1f}s, cloud={cloud_pct}%)", flush=True)
 
     record = {
-        "image_path": image_path,
+        "image_path": str(image_path),
         "feature_key": feature_key or "",
         "feature_name": feature_info.get("name", feature_key) if feature_info else feature_key,
         "date": extract_date_from_filename(image_path),
@@ -328,7 +347,9 @@ def process_image(model, image_path, feature_key=None, feature_info=None, confid
         "auxiliary_count": aux,
         "detections": detections,
     }
-    if vis_path: record["visualization"] = vis_path
+    if vis_path:
+        record["visualization"] = str(vis_path)
+        record["visualization_rel"] = vis_rel
     return record
 
 def find_sentinel2_images(feature_key=None):
@@ -380,7 +401,7 @@ def main():
     parser.add_argument("--all", action="store_true", help="Process all features")
     parser.add_argument("--feature", type=str, help="Process single feature key")
     parser.add_argument("--image", type=str, help="Process single image file")
-    parser.add_argument("--confidence", type=float, default=0.25, help="Confidence threshold")
+    parser.add_argument("--confidence", type=float, default=0.20, help="Confidence threshold")
     parser.add_argument("--visualize", action="store_true", help="Generate annotated images")
     parser.add_argument("--limit", type=int, default=0, help="Limit number of images")
     args = parser.parse_args()

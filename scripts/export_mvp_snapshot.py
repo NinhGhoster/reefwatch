@@ -471,8 +471,11 @@ def export_traffic(features_by_key: dict[str, dict[str, Any]]) -> list[dict[str,
                 "metadata": {
                     "confidence": det.get("confidence"),
                     "category": det.get("category"),
+                    "severity": det.get("severity"),
                     "bbox": det.get("bbox_xyxy"),
-                    "image_path": str(raw.get("image_path", ""))
+                    "image_path": str(raw.get("image_path", "")),
+                    "visualization": str(raw.get("visualization", "")),
+                    "visualization_rel": str(raw.get("visualization_rel", "")),
                 }
             })
             

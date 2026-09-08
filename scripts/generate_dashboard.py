@@ -73,7 +73,19 @@ def build_image_catalog() -> dict[str, list[dict[str, Any]]]:
     for p in IMAGERY_DIR.glob("*.png"):
         fname = p.name
         # Match pattern: {feature}_sentinel2_{date}.png or {feature}_diff_{date1}_vs_{date2}.png
-        if "_sentinel2_" in fname:
+        if "_ships.png" in fname:
+            feature_key = fname.split("_sentinel2_")[0]
+            date_str = fname.split("_sentinel2_")[1].replace("_ships.png", "")
+            catalog.setdefault(feature_key, []).append({
+                "type": "ships",
+                "filename": fname,
+                "path": f"../imagery_history/{fname}",
+                "date": date_str,
+                "label": f"🚢 Vessels ({date_str})",
+                "cloudPct": None,
+                "isCloudy": False,
+            })
+        elif "_sentinel2_" in fname:
             feature_key = fname.split("_sentinel2_")[0]
             date_str = fname.split("_sentinel2_")[1].replace(".png", "")
             cloud_pct = calculate_cloud_cover(str(p))
@@ -317,21 +329,36 @@ def build_dashboard_html() -> str:
   </header>
 
   <main>
-        <!-- SCREEN SHIPS -->
+    <!-- SCREEN SHIPS -->
     <section id="screen-ships" class="screen">
       <div class="card">
         <h2 style="margin-top: 0;">🚢 Computer Vision Ship Detections</h2>
-        <p class="text-muted">Inferences powered by ShipRSImageNet Cascade Mask R-CNN across Sentinel-2 and Planet imagery.</p>
+        <p class="text-muted">Inferences powered by ShipRSImageNet Cascade Mask R-CNN across Sentinel-2 optical imagery.</p>
+        
+        <div class="filter-bar" style="margin-top: 14px;">
+          <select id="ships-feature-filter" class="search-input filter-select" onchange="renderShipsTable()">
+            {feature_options_html}
+          </select>
+          <select id="ships-category-filter" class="filter-select" onchange="renderShipsTable()">
+            <option value="all">All Vessel Categories</option>
+            <option value="Military">⚔️ Military Vessels</option>
+            <option value="Merchant">📦 Merchant / Cargo</option>
+            <option value="Civilian">⛵ Civilian Crafts</option>
+            <option value="Auxiliary">⚓ Auxiliary / Support</option>
+          </select>
+        </div>
+
         <div class="table-container" style="margin-top: 16px;">
           <table>
             <thead>
               <tr>
-                <th>Date / Time (UTC)</th>
+                <th>Date (UTC)</th>
                 <th>Feature</th>
                 <th>Vessel Class</th>
+                <th>Category</th>
                 <th>Confidence</th>
                 <th>Bounding Box (xyxy)</th>
-                <th>Evidence</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="ships-table-body">
@@ -924,31 +951,70 @@ def build_dashboard_html() -> str:
       if (!tbody) return;
       tbody.innerHTML = '';
 
-      const trafficData = DATA.traffic || [];
-      if (trafficData.length === 0) {{
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:20px;">No computer vision ship detections found.</td></tr>';
-      }} else {{
-        trafficData.forEach(t => {{
-          const tr = document.createElement('tr');
-          const dateStr = t.timestamp ? t.timestamp.replace('T', ' ').replace('Z', '') : (t.detectedAt ? t.detectedAt.replace('T', ' ').replace('Z', '') : '—');
-          const featureStr = t.featureKey ? t.featureKey : (t.featureId ? t.featureId : '');
-          
-          tr.innerHTML = `
-            <td>${{dateStr}}</td>
-            <td style="font-weight: 600; text-transform: capitalize;">${{featureStr.replace(/_/g, ' ')}}</td>
-            <td><span class="status-pill status-dismissed" style="color:#a78bfa; border-color:#8b5cf6;">${{t.classification || t.type || 'ship'}}</span></td>
-            <td>${{Math.round((t.confidence || 0.9) * 100)}}%</td>
-            <td style="font-family: monospace; color: #94a3b8; font-size: 0.85em;">${{t.bbox ? JSON.stringify(t.bbox) : '—'}}</td>
-            <td><a href="#" onclick="viewFeature('${{featureStr}}'); return false;" style="color:#3b82f6;">View Context</a></td>
-          `;
-          tbody.appendChild(tr);
-        }});
-      }}
+      const featureFilter = (document.getElementById('ships-feature-filter')?.value || '').toLowerCase();
+      const categoryFilter = document.getElementById('ships-category-filter')?.value || 'all';
 
+      const allVessels = (DATA.traffic || []).filter(t => t.domain === 'vessel' || t.source === 'cv_model');
+      
       const badge = document.getElementById('nav-ships-badge');
       if (badge) {{
-        badge.innerText = trafficData.length;
+        badge.innerText = allVessels.length;
       }}
+
+      const filtered = allVessels.filter(t => {{
+        if (featureFilter) {{
+          const feat = (t.featureId || '').replace('feature:', '').toLowerCase();
+          if (!feat.includes(featureFilter)) return false;
+        }}
+        const cat = t.metadata?.category || 'Unknown';
+        if (categoryFilter !== 'all' && cat !== categoryFilter) return false;
+        return true;
+      }});
+
+      if (filtered.length === 0) {{
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:24px;">No vessel detections matching the selected filters.</td></tr>';
+        return;
+      }}
+
+      filtered.forEach(t => {{
+        const tr = document.createElement('tr');
+        const dateStr = t.capturedAt ? t.capturedAt.replace('T', ' ').slice(0, 16) : '—';
+        const rawKey = (t.featureId || '').replace('feature:', '');
+        const featureStr = rawKey.replace(/_/g, ' ');
+        const vName = t.identity?.name || t.metadata?.class_name || 'Vessel';
+        const category = t.metadata?.category || 'Unknown';
+        const conf = Math.round((t.metadata?.confidence || t.confidence || 0.8) * 100);
+        const bbox = t.metadata?.bbox;
+        const bboxStr = bbox ? `[${{bbox.map(x => Math.round(x)).join(', ')}}]` : '—';
+        
+        let catBadge = '<span class="status-pill status-dismissed">Civilian</span>';
+        if (category === 'Military') {{
+          catBadge = '<span class="status-pill status-confirmed" style="background:rgba(239, 68, 68, 0.2); color:#f87171; border-color:#ef4444;">⚔️ MILITARY</span>';
+        }} else if (category === 'Merchant') {{
+          catBadge = '<span class="status-pill" style="background:rgba(59, 130, 246, 0.2); color:#60a5fa; border:1px solid #3b82f6;">📦 MERCHANT</span>';
+        }} else if (category === 'Auxiliary') {{
+          catBadge = '<span class="status-pill status-deferred" style="background:rgba(249, 115, 22, 0.2); color:#fb923c; border-color:#f97316;">⚓ AUXILIARY</span>';
+        }}
+
+        const visRel = t.metadata?.visualization_rel;
+        const visPath = visRel ? `../imagery_history/${{visRel}}` : null;
+
+        let actionHtml = `<a href="#" onclick="viewFeature('${{rawKey}}'); return false;" style="color:#60a5fa; text-decoration:none; font-weight:500;">🏝️ Feature</a>`;
+        if (visPath) {{
+          actionHtml = `<a href="#" onclick="openLightbox('${{visPath}}', '🚢 ${{vName}} (${{category}}) at ${{featureStr}}'); return false;" style="color:#a78bfa; text-decoration:none; font-weight:600; margin-right:12px;">🖼️ View Box</a> ` + actionHtml;
+        }}
+
+        tr.innerHTML = `
+          <td>${{dateStr}}</td>
+          <td style="font-weight: 600; text-transform: capitalize;">${{featureStr}}</td>
+          <td style="font-weight: 600; color:#f8fafc;">${{vName}}</td>
+          <td>${{catBadge}}</td>
+          <td><span style="font-weight:600; color:${{conf >= 70 ? '#34d399' : '#facc15'}};">${{conf}}%</span></td>
+          <td style="font-family: monospace; color: #94a3b8; font-size: 0.85em;">${{bboxStr}}</td>
+          <td>${{actionHtml}}</td>
+        `;
+        tbody.appendChild(tr);
+      }});
     }}
 
     function renderHealthGrid() {{

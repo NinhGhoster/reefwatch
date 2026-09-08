@@ -108,6 +108,14 @@ def calculate_cloud_cover(image_input: str | Path | np.ndarray) -> float:
     import os
     from PIL import Image
     
+    # Direct boolean/binary mask support
+    if isinstance(image_input, np.ndarray) and (
+        image_input.dtype == bool or (image_input.ndim == 2 and image_input.size > 0 and np.max(image_input) <= 1)
+    ):
+        if image_input.size == 0:
+            return 0.0
+        return round(float(np.sum(image_input > 0) / image_input.size * 100.0), 2)
+
     # Check if a high-accuracy s2cloudless mask exists for this file
     if isinstance(image_input, (str, Path)):
         path_str = str(image_input)

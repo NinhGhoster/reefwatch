@@ -19,6 +19,7 @@ import io
 import json
 import math
 import os
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 import subprocess
 import sys
 import unittest
@@ -279,6 +280,14 @@ class TestCloudFilter(unittest.TestCase):
         self.assertFalse(np.any(mask))
         self.assertEqual(calculate_cloud_cover(ocean_img), 0.0)
 
+    def test_direct_boolean_mask_cloud_cover(self):
+        from cloud_filter import calculate_cloud_cover
+
+        # 50% cloud mask
+        mask = np.zeros((100, 100), dtype=bool)
+        mask[:50, :] = True
+        self.assertEqual(calculate_cloud_cover(mask), 50.0)
+
     def test_assess_cloud_interference(self):
         from cloud_filter import assess_cloud_interference
 
@@ -296,5 +305,45 @@ class TestCloudFilter(unittest.TestCase):
         self.assertEqual(res_cloudy["cloud_pct_image2"], 100.0)
 
 
+class TestShipDetection(unittest.TestCase):
+    """Test Computer Vision ship detection pipeline components."""
+
+    def test_ship_taxonomy_loaded(self):
+        import ship_detector
+
+        self.assertEqual(ship_detector.NUM_CLASSES, 50)
+        self.assertEqual(len(ship_detector.SHIP_CLASSES), 50)
+        self.assertIn("Container Ship", ship_detector.CLASS_NAMES)
+        self.assertIn("Military", ship_detector.SHIP_CATEGORIES)
+
+    def test_remap_state_dict_shifts_background(self):
+        import ship_detector
+
+        if ship_detector.torch is None:
+            self.skipTest("PyTorch is not installed in environment")
+
+        torch = ship_detector.torch
+        torch.set_num_threads(1)
+
+        # Mock MMDetection state dict where index 50 is background
+        mock_sd = {
+            "backbone.conv1.weight": torch.zeros((64, 3, 7, 7)),
+            "roi_head.bbox_head.0.fc_cls.weight": torch.zeros((51, 1024)),
+            "roi_head.bbox_head.0.fc_cls.bias": torch.zeros(51),
+            "roi_head.bbox_head.0.fc_reg.weight": torch.zeros((4, 1024)),
+            "roi_head.bbox_head.0.fc_reg.bias": torch.zeros(4),
+        }
+        # Mark index 50 with distinct sentinel value
+        mock_sd["roi_head.bbox_head.0.fc_cls.bias"][50] = 999.0
+
+        remapped = ship_detector._remap_state_dict(mock_sd, stage=0)
+
+        # In torchvision, background MUST be shifted to index 0
+        cls_bias = remapped["roi_heads.box_predictor.cls_score.bias"]
+        self.assertEqual(cls_bias.shape[0], 51)
+        self.assertEqual(cls_bias[0].item(), 999.0, "Background must be shifted to index 0 for torchvision FasterRCNN")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
