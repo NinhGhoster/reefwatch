@@ -309,6 +309,50 @@ class TestAnalystWorkflows(unittest.TestCase):
         queue = review_queue.load_review_queue()
         self.assertIsInstance(queue, list)
 
+    def test_review_queue_summary(self):
+        import review_queue
+
+        summary = review_queue.print_summary()
+        self.assertIsInstance(summary, dict)
+        self.assertIn("totalChanges", summary)
+        self.assertIn("pendingCount", summary)
+        self.assertIn("statusCounts", summary)
+        self.assertIn("priorityCounts", summary)
+        self.assertGreaterEqual(summary["totalChanges"], 0)
+
+    def test_review_queue_view_change(self):
+        import io
+        import sys
+        import review_queue
+
+        buf = io.StringIO()
+        orig_stdout = sys.stdout
+        try:
+            sys.stdout = buf
+            review_queue.view_change("change:sentinel2:subi_reef:2026-06-26:2026-06-29")
+            review_queue.view_change("change:fiery_cross_reef:2026-06-25:2026-06-27")
+            review_queue.view_change("non_existent_change_id")
+        finally:
+            sys.stdout = orig_stdout
+
+        output = buf.getvalue()
+        self.assertIn("Subi Reef", output)
+        self.assertIn("Fiery Cross Reef", output)
+        self.assertIn("Change not found", output)
+
+    def test_review_queue_feature_key_parsing(self):
+        # Legacy pattern: change:<feature>:<date1>:<date2>
+        cid1 = "change:fiery_cross_reef:2026-06-25:2026-06-27"
+        parts1 = cid1.split(":")
+        fkey1 = parts1[2] if len(parts1) >= 3 and parts1[1] in ("sentinel2", "planet", "nisar", "modis") else parts1[1]
+        self.assertEqual(fkey1, "fiery_cross_reef")
+
+        # Multi-sensor pattern: change:<source>:<feature>:<date1>:<date2>
+        cid2 = "change:sentinel2:subi_reef:2026-06-26:2026-06-29"
+        parts2 = cid2.split(":")
+        fkey2 = parts2[2] if len(parts2) >= 3 and parts2[1] in ("sentinel2", "planet", "nisar", "modis") else parts2[1]
+        self.assertEqual(fkey2, "subi_reef")
+
     def test_dashboard_generation(self):
         import generate_dashboard
 

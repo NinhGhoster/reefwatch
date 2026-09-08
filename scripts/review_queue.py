@@ -99,9 +99,15 @@ def append_analyst_note(
 
 
 def refresh_snapshot():
-    """Run export_mvp_snapshot.py to sync derived state."""
+    """Run export_mvp_snapshot.py and generate_dashboard.py to sync derived state."""
     import export_mvp_snapshot
     export_mvp_snapshot.main()
+    try:
+        import generate_dashboard
+        dashboard_path = generate_dashboard.build_dashboard_html()
+        print(f"📊 Dashboard regenerated: {dashboard_path}")
+    except Exception as e:
+        print(f"⚠️ Warning: failed to rebuild dashboard HTML: {e}", file=sys.stderr)
 
 
 def list_queue():
@@ -126,6 +132,90 @@ def list_queue():
     print("Use: python3 scripts/review_queue.py --view <change_id> or --interactive\n")
 
 
+def print_summary() -> dict[str, Any]:
+    """Print an executive triage breakdown and summary of the review queue."""
+    items = load_review_queue()
+    all_notes = load_all_notes()
+
+    # Read changes.jsonl for all status and source counts
+    total_changes = 0
+    status_counts = {"pending": 0, "confirmed": 0, "deferred": 0, "dismissed": 0}
+    source_counts: dict[str, int] = {}
+    changes_file = DERIVED_DIR / "changes.jsonl"
+    if changes_file.exists():
+        with open(changes_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    c = json.loads(line)
+                    total_changes += 1
+                    status = c.get("reviewStatus", "pending")
+                    status_counts[status] = status_counts.get(status, 0) + 1
+                    src = c.get("source", "unknown")
+                    source_counts[src] = source_counts.get(src, 0) + 1
+                except Exception:
+                    continue
+
+    # Priority and classification breakdown for pending items
+    pri_counts = {1: 0, 2: 0, 3: 0}
+    class_counts: dict[str, int] = {}
+    feature_counts: dict[str, int] = {}
+    for item in items:
+        p = item.get("priority", 3)
+        pri_counts[p] = pri_counts.get(p, 0) + 1
+        cls = item.get("classification", "unknown")
+        class_counts[cls] = class_counts.get(cls, 0) + 1
+        feat = item.get("featureKey", "unknown")
+        feature_counts[feat] = feature_counts.get(feat, 0) + 1
+
+    summary_data: dict[str, Any] = {
+        "totalChanges": total_changes,
+        "pendingCount": len(items),
+        "statusCounts": status_counts,
+        "priorityCounts": pri_counts,
+        "sourceCounts": source_counts,
+        "classificationCounts": class_counts,
+        "totalNotes": len(all_notes),
+    }
+
+    print("\n========================================================================")
+    print("                REEFWATCH ANALYST TRIAGE SUMMARY                ")
+    print("========================================================================")
+    print(f"Total Detected Changes:  {total_changes}")
+    print(f"  • Pending Review:      {len(items):<5} (P1: {pri_counts.get(1, 0)}, P2: {pri_counts.get(2, 0)}, P3: {pri_counts.get(3, 0)})")
+    print(f"  • Confirmed Detections:{status_counts.get('confirmed', 0):<5}")
+    print(f"  • Deferred Items:      {status_counts.get('deferred', 0):<5}")
+    print(f"  • Dismissed (False+):  {status_counts.get('dismissed', 0):<5}")
+    print(f"Total Analyst Notes:     {len(all_notes)}")
+
+    if source_counts:
+        print("\n📡 Detections by Sensor / Source:")
+        for src, count in sorted(source_counts.items(), key=lambda x: x[1], reverse=True):
+            print(f"   • {src:<16}: {count}")
+
+    if class_counts:
+        print("\n🏷️ Pending by Classification:")
+        for cls, count in sorted(class_counts.items(), key=lambda x: x[1], reverse=True):
+            print(f"   • {cls:<20}: {count}")
+
+    if feature_counts:
+        print("\n🏝️ Top Features Requiring Review:")
+        top_feats = sorted(feature_counts.items(), key=lambda x: x[1], reverse=True)[:5]
+        for feat, count in top_feats:
+            print(f"   • {feat:<24}: {count} pending")
+
+    if all_notes:
+        print("\n📝 Recent Analyst Actions:")
+        for n in all_notes[-3:]:
+            created = n.get("createdAt", "")[:16].replace("T", " ")
+            print(f"   [{created}] {n.get('kind', '').upper()} on {n.get('feature', 'N/A')}: {n.get('text', '')[:50]}")
+
+    print("========================================================================\n")
+    return summary_data
+
+
 def view_change(change_id: str):
     items = load_review_queue()
     matched = [item for item in items if item.get("changeId") == change_id]
@@ -133,11 +223,37 @@ def view_change(change_id: str):
         # Check if it was already reviewed in derived/changes.jsonl
         changes_file = DERIVED_DIR / "changes.jsonl"
         if changes_file.exists():
-            for line in open(changes_file):
-                c = json.loads(line)
-                if c.get("id") == change_id:
-                    matched = [c]
-                    break
+            with open(changes_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        c = json.loads(line)
+                        if c.get("id") == change_id:
+                            fkey = c.get("featureId", "").replace("feature:", "")
+                            if not fkey:
+                                fkey = c.get("raw", {}).get("feature", "")
+                            c["featureKey"] = fkey
+                            c["featureName"] = c.get("raw", {}).get("feature_name", fkey)
+                            c["claimant"] = c.get("raw", {}).get("country", "Unknown")
+                            raw = c.get("raw", {})
+                            if "beforeScene" not in c:
+                                c["beforeScene"] = {
+                                    "capturedAt": raw.get("date_previous", "N/A"),
+                                    "source": c.get("source", "N/A"),
+                                    "path": f"imagery_history/{raw.get('image1', 'N/A')}" if raw.get("image1") else "N/A",
+                                }
+                            if "afterScene" not in c:
+                                c["afterScene"] = {
+                                    "capturedAt": raw.get("date_current", "N/A"),
+                                    "source": c.get("source", "N/A"),
+                                    "path": f"imagery_history/{raw.get('image2', 'N/A')}" if raw.get("image2") else "N/A",
+                                }
+                            matched = [c]
+                            break
+                    except Exception:
+                        continue
     
     if not matched:
         print(f"❌ Change not found: {change_id}")
@@ -183,11 +299,31 @@ def apply_decision(change_id: str, action: str, note_text: str = "", author: str
         if item.get("changeId") == change_id:
             feature_key = item.get("featureKey", "unknown")
             break
-    
+
     if feature_key == "unknown":
-        # Extract feature from change_id pattern (e.g. change:fiery_cross_reef:...)
+        # Check derived/changes.jsonl
+        changes_file = DERIVED_DIR / "changes.jsonl"
+        if changes_file.exists():
+            try:
+                with open(changes_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        c = json.loads(line)
+                        if c.get("id") == change_id:
+                            feature_key = c.get("featureId", "").replace("feature:", "") or c.get("raw", {}).get("feature", "unknown")
+                            break
+            except Exception:
+                pass
+
+    if feature_key == "unknown":
+        # Extract feature from change_id pattern
+        # e.g. change:sentinel2:subi_reef:... or change:fiery_cross_reef:...
         parts = change_id.split(":")
-        if len(parts) >= 2:
+        if len(parts) >= 3 and parts[1] in ("sentinel2", "planet", "nisar", "modis"):
+            feature_key = parts[2]
+        elif len(parts) >= 2:
             feature_key = parts[1]
 
     note = append_analyst_note(change_id, feature_key, action, note_text, author)
@@ -252,6 +388,7 @@ def run_interactive():
 def main():
     parser = argparse.ArgumentParser(description="ReefWatch Analyst Review Queue")
     parser.add_argument("-l", "--list", action="store_true", help="List all pending review items")
+    parser.add_argument("-s", "--summary", action="store_true", help="Print executive triage summary breakdown")
     parser.add_argument("-v", "--view", help="View full details of a specific change ID")
     parser.add_argument("--confirm", help="Confirm a change ID as true detection")
     parser.add_argument("--dismiss", help="Dismiss a change ID as false positive")
@@ -262,7 +399,9 @@ def main():
 
     args = parser.parse_args()
 
-    if args.list:
+    if args.summary:
+        print_summary()
+    elif args.list:
         list_queue()
     elif args.view:
         view_change(args.view)
