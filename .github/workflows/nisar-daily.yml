@@ -107,7 +107,6 @@ jobs:
         with:
           name: imagery-sample
           path: |
-            /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/*_latest.h5
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/*_latest.png
           retention-days: 7
           if-no-files-found: warn

@@ -102,10 +102,10 @@ jobs:
         with:
           name: nisar-imagery-${{ github.run_id }}
           path: |
-            /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/*_latest.h5
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/imagery_history/*_latest.png
             /data/gpfs/projects/punim1990/haninhn/ReefWatch/nisar_fetch_log.jsonl
-          retention-days: 14
+          retention-days: 7
+          if-no-files-found: warn
 
   # ============================================================
   # JOB 2: Process NISAR Changes (GCOV)
@@ -256,7 +256,8 @@ jobs:
         with:
           name: sentinel2-imagery-${{ github.run_id }}
           path: imagery_history/*_sentinel2_*.png
-          retention-days: 30
+          retention-days: 7
+          if-no-files-found: warn
 
   # ============================================================
   # JOB 5: Sentinel-2 Correlation
