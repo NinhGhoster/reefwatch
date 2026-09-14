@@ -114,13 +114,4 @@ jobs:
       - name: Summary
         if: always()
         run: |
-          echo "## NISAR Daily Run Summary" >> $GITHUB_STEP_SUMMARY
-          echo "**Date**: $(date -u)" >> $GITHUB_STEP_SUMMARY
-          echo "**Product**: ${{ github.event.inputs.product || 'both' }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Lookback**: ${{ github.event.inputs.days || 14 }} days" >> $GITHUB_STEP_SUMMARY
-          if [ -f derived/overview.json ]; then
-            python3 -c "import json; f=open('derived/overview.json'); o=json.load(f); f.close(); print(f'**Features**: {o[\"counts\"][\"features\"]}'); print(f'**Scenes (72h)**: {o[\"counts\"][\"recentScenes72h\"]}'); print(f'**Changes**: {o[\"counts\"][\"changes\"]}'); print(f'**Pending Review**: {o[\"counts\"][\"pendingChanges\"]}')" >> $GITHUB_STEP_SUMMARY
-          fi
-          if [ -f derived/source_health.json ]; then
-            python3 -c "import json; f=open('derived/source_health.json'); h=json.load(f); f.close(); [print(f'**{src.upper()}**: {h[\"sources\"][src][\"status\"]} ({h[\"sources\"][src][\"sceneCount\"]} total, {h[\"sources\"][src][\"recentSceneCount72h\"]} recent)') for src in ['nisar_gslc','nisar_gcov'] if src in h['sources']]" >> $GITHUB_STEP_SUMMARY
-          fi
+          python3 scripts/generate_cycle_summary.py --title "NISAR Daily Run Summary" --run-id "${{ github.run_id }}" >> $GITHUB_STEP_SUMMARY || true

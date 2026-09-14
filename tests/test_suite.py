@@ -375,6 +375,14 @@ class TestAnalystWorkflows(unittest.TestCase):
         self.assertTrue(Path(out_path).exists())
         self.assertTrue(Path(out_path).stat().st_size > 5000)
 
+    def test_generate_cycle_summary(self):
+        import generate_cycle_summary
+
+        summary = generate_cycle_summary.generate_summary("Test Cycle Summary", run_id="run-12345")
+        self.assertIn("## Test Cycle Summary", summary)
+        self.assertIn("**Run ID**: run-12345", summary)
+        self.assertIn("**Features**:", summary)
+
 
 class TestCloudFilter(unittest.TestCase):
     """Test optical cloud detection, masking, and interference assessment."""

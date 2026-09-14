@@ -420,6 +420,14 @@ jobs:
     needs: [export-mvp]
     if: always() && !cancelled()
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Download MVP snapshot
         uses: actions/download-artifact@v4
         continue-on-error: true
@@ -430,28 +438,7 @@ jobs:
       - name: Generate Summary
         id: summary
         run: |
-          echo "## NISAR 12-Day Cycle Complete" >> $GITHUB_STEP_SUMMARY
-          echo "**Run**: ${{ github.run_id }}" >> $GITHUB_STEP_SUMMARY
-          if [ -f derived/overview.json ] && [ -f derived/source_health.json ]; then
-            python3 -c "
-            import json
-            with open('derived/overview.json') as f:
-                o = json.load(f)
-            with open('derived/source_health.json') as f:
-                h = json.load(f)
-            print(f'**Features**: {o.get(\"counts\", {}).get(\"features\", 0)}')
-            print(f'**Scenes**: {o.get(\"counts\", {}).get(\"scenes\", 0)} ({o.get(\"counts\", {}).get(\"recentScenes72h\", 0)} recent)')
-            print(f'**Changes**: {o.get(\"counts\", {}).get(\"changes\", 0)} ({o.get(\"counts\", {}).get(\"pendingChanges\", 0)} pending)')
-            if 'sentinel2' in h.get('sources', {}):
-                print(f'**Sentinel-2**: {h[\"sources\"][\"sentinel2\"].get(\"sceneCount\", 0)} scenes ({h[\"sources\"][\"sentinel2\"].get(\"recentSceneCount72h\", 0)} recent)')
-            if 'nisar_gcov' in h.get('sources', {}):
-                print(f'**NISAR GCOV**: {h[\"sources\"][\"nisar_gcov\"].get(\"sceneCount\", 0)} scenes ({h[\"sources\"][\"nisar_gcov\"].get(\"changeCount\", 0)} changes)')
-            if 'nisar_gslc' in h.get('sources', {}):
-                print(f'**NISAR GSLC**: {h[\"sources\"][\"nisar_gslc\"].get(\"sceneCount\", 0)} scenes')
-            " >> $GITHUB_STEP_SUMMARY
-          else
-            echo "ℹ️ Summary: Pipeline run completed. Overview artifacts not generated in this run." >> $GITHUB_STEP_SUMMARY
-          fi
+          python3 scripts/generate_cycle_summary.py --title "NISAR 12-Day Cycle Complete" --run-id "${{ github.run_id }}" >> $GITHUB_STEP_SUMMARY || true
 
       - name: Notify (Slack/Email)
         if: failure()
